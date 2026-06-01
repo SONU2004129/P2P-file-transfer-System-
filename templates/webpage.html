@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>P2P Send File</title>
+        <link rel="stylesheet" href="/static/css/webpage.css" />
+        <style>
+            /* small, mobile-friendly tweaks */
+            .container {
+                max-width: 720px;
+                margin: 0 auto;
+                padding: 20px;
+            }
+            h1 {
+                font-size: 1.4rem;
+                margin-bottom: 8px;
+            }
+            .upload-area {
+                padding: 18px;
+                border-radius: 12px;
+            }
+            .file-item {
+                background: rgba(255, 255, 255, 0.06);
+                padding: 12px;
+                margin: 10px 0;
+                border-radius: 10px;
+                display: flex;
+                gap: 12px;
+                align-items: center;
+                justify-content: space-between;
+            }
+            .filename {
+                max-width: 64%;
+                overflow: hidden;
+                white-space: nowrap;
+                text-overflow: ellipsis;
+                display: inline-block;
+            }
+            .file-meta {
+                color: rgba(255, 255, 255, 0.8);
+                font-size: 0.9rem;
+            }
+            .big-download {
+                background: #4caf50;
+                color: #fff;
+                padding: 10px 14px;
+                border-radius: 10px;
+                font-weight: 700;
+                text-decoration: none;
+                display: inline-block;
+            }
+            footer {
+                margin-top: 18px;
+                font-size: 0.85rem;
+                color: rgba(255, 255, 255, 0.7);
+            }
+            .server-url {
+                margin-top: 8px;
+                padding: 8px;
+                background: rgba(0, 0, 0, 0.25);
+                border-radius: 8px;
+                word-break: break-all;
+            }
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <h1>Send / Download Files</h1>
+            <p>
+                Choose or drag a file to send to this laptop, or open the links
+                below to download.
+            </p>
+
+            <div class="upload-area" id="dropArea">
+                <p>Click to select or drag & drop</p>
+                <input type="file" id="fileInput" style="display: none" />
+            </div>
+
+            <div id="selectedFiles" class="file-list"></div>
+            <button id="sendBtn" disabled style="margin-top: 12px">
+                Send to Laptop
+            </button>
+
+            <h2 style="margin-top: 22px">Files on Laptop</h2>
+            <div id="laptopFiles">
+                {{range .Files}}
+                <div class="file-item">
+                    <div>
+                        <div class="filename">
+                            <strong>{{.FileName}}</strong>
+                        </div>
+                        <div class="file-meta">
+                            {{printf "%.2f" (div .FileSize 1048576.0)}} MB
+                        </div>
+                    </div>
+                    <div>
+                        <a class="big-download" href="/download/{{.FileName}}"
+                            >Download</a
+                        >
+                    </div>
+                </div>
+                {{else}}
+                <p>No files shared yet.</p>
+                {{end}}
+            </div>
+
+            <footer>
+                <div>Connected to:</div>
+                <div class="server-url">{{.ServerURL}}</div>
+            </footer>
+        </div>
+
+        <script>
+            /* keep your existing JS logic (upload + progress) untouched — copy from original template */
+            const dropArea = document.getElementById("dropArea");
+            const fileInput = document.getElementById("fileInput");
+            const selectedFiles = document.getElementById("selectedFiles");
+            const sendBtn = document.getElementById("sendBtn");
+            let filesToSend = [];
+
+            dropArea.addEventListener("click", () => fileInput.click());
+            fileInput.addEventListener("change", handleFiles);
+
+            ["dragenter", "dragover"].forEach((e) =>
+                dropArea.addEventListener(
+                    e,
+                    () => dropArea.classList.add("dragover"),
+                    false
+                )
+            );
+            ["dragleave", "drop"].forEach((e) =>
+                dropArea.addEventListener(
+                    e,
+                    () => dropArea.classList.remove("dragover"),
+                    false
+                )
+            );
+            dropArea.addEventListener("drop", (e) => {
+                e.preventDefault();
+                handleFiles(e.dataTransfer);
+            });
+
+            function handleFiles(source) {
+                const newFiles = source.files || source;
+                for (let file of newFiles) {
+                    if (
+                        !filesToSend.find(
+                            (f) => f.name === file.name && f.size === file.size
+                        )
+                    ) {
+                        filesToSend.push(file);
+                        addFileToUI(file);
+                    }
+                }
+                updateSendButton();
+            }
+
+            function addFileToUI(file) {
+                const div = document.createElement("div");
+                div.className = "file-item";
+                div.innerHTML = `
+        <div>
+          <div class="filename"><strong>${file.name}</strong></div>
+          <div class="file-meta">${(file.size / 1024 / 1024).toFixed(
+              2
+          )} MB</div>
+        </div>
+        <div>
+          <button onclick="this.parentElement.parentElement.remove(); removeFile('${
+              file.name
+          }', ${file.size})">Remove</button>
+          <div class="progress" style="margin-top:6px"><div class="progress-fill" id="prog_${
+              file.name
+          }_${file.size}" style="width:0%"></div></div>
+        </div>
+      `;
+                selectedFiles.appendChild(div);
+            }
+
+            window.removeFile = (name, size) => {
+                filesToSend = filesToSend.filter(
+                    (f) => !(f.name === name && f.size === size)
+                );
+                updateSendButton();
+            };
+
+            function updateSendButton() {
+                sendBtn.disabled = filesToSend.length === 0;
+            }
+
+            sendBtn.addEventListener("click", async () => {
+                sendBtn.disabled = true;
+                sendBtn.textContent = "Sending...";
+                for (let file of filesToSend) {
+                    const form = new FormData();
+                    form.append("files", file);
+                    const progId = `prog_${file.name}_${file.size}`;
+                    const xhr = new XMLHttpRequest();
+                    xhr.open("POST", "/upload", true);
+                    xhr.upload.onprogress = (e) => {
+                        if (e.lengthComputable) {
+                            const percent = (e.loaded / e.total) * 100;
+                            const el = document.getElementById(progId);
+                            if (el) el.style.width = percent + "%";
+                        }
+                    };
+                    await new Promise((resolve) => {
+                        xhr.onload = () => {
+                            const el = document.getElementById(progId);
+                            if (el) el.style.width = "100%";
+                            resolve();
+                        };
+                        xhr.send(form);
+                    });
+                }
+                setTimeout(() => location.reload(), 800);
+            });
+        </script>
+    </body>
+</html>

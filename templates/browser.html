@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <title>📁 File Share - {{.FileName}}</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <link rel="stylesheet" href="/static/css/browser.css" />
+    </head>
+    <body>
+        <div class="container">
+            <h1>📁 File Share</h1>
+            <div class="file-info">
+                <h2>{{.FileName}}</h2>
+                <p>Size: {{printf "%.2f" .FileSize}} MB</p>
+            </div>
+
+            <div class="security-note">
+                ⚠️ This file is shared securely on your local network
+            </div>
+
+            <a href="/download" class="download-btn">📥 Download File</a>
+
+            <div style="margin-top: 20px">
+                <p>Share this URL with others on your network:</p>
+                <div class="url-box">{{.Host}}</div>
+            </div>
+        </div>
+    </body>
+</html>

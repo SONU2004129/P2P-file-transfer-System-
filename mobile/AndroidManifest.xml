@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.localp2p.sharer">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Optional if you plan to access external storage on older Android versions -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+    <application android:label="P2P File Sharer"/>
+</manifest>

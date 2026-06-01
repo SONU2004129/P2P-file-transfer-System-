@@ -1,0 +1,94 @@
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+body {
+    font-family: system-ui, sans-serif;
+    background: linear-gradient(135deg, #667eea, #764ba2);
+    color: #fff;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+}
+.container {
+    background: rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(10px);
+    border-radius: 20px;
+    padding: 30px;
+    max-width: 600px;
+    width: 100%;
+    text-align: center;
+}
+h1 {
+    margin-bottom: 10px;
+}
+.qr img {
+    width: 150px;
+    margin: 15px 0;
+    border: 5px solid white;
+    border-radius: 10px;
+}
+button,
+.btn {
+    background: #4caf50;
+    color: white;
+    border: none;
+    padding: 12px 24px;
+    border-radius: 25px;
+    cursor: pointer;
+    font-weight: bold;
+    margin: 10px 5px;
+    text-decoration: none;
+    display: inline-block;
+}
+button:hover,
+.btn:hover {
+    background: #45a049;
+}
+.file {
+    background: rgba(255, 255, 255, 0.2);
+    padding: 15px;
+    border-radius: 10px;
+    margin: 10px 0;
+}
+#progressContainer {
+    margin: 15px 0;
+}
+.progress-bar {
+    height: 8px;
+    background: #333;
+    border-radius: 4px;
+    overflow: hidden;
+    margin: 5px 0;
+}
+.progress-fill {
+    height: 100%;
+    background: #4caf50;
+    width: 0%;
+    transition: width 0.3s;
+}
+.small-btn {
+    background: #666;
+    padding: 8px 16px;
+    font-size: 0.9em;
+}
+footer {
+    margin-top: 30px;
+    font-size: 0.8em;
+    opacity: 0.8;
+}
+
+/* Dark Mode */
+body.dark {
+    background: #121212;
+    color: #eee;
+}
+body.dark .container {
+    background: rgba(30, 30, 30, 0.8);
+}
+body.dark .file {
+    background: rgba(255, 255, 255, 0.1);
+}
