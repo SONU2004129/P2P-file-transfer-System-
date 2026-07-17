@@ -10,10 +10,14 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
+	"github.com/skip2/go-qrcode"
 )
+
+var currentServer *handlers.P2PServer
 
 func main() {
 	a := app.NewWithID("com.localp2p.sharer")
@@ -22,56 +26,146 @@ func main() {
 	status := widget.NewLabel("Select files to share")
 	urlLabel := widget.NewLabel("")
 	sizeLabel := widget.NewLabel("")
+
 	chooseFolderBtn := widget.NewButton("Choose Folder (recursive)", nil)
 	chooseFilesBtn := widget.NewButton("Choose File", nil)
 	stopBtn := widget.NewButton("Stop Server", nil)
 	stopBtn.Disable()
 
+	// QR Code UI components
+	qrImage := canvas.NewImageFromResource(nil)
+	qrImage.FillMode = canvas.ImageFillContain
+	qrImage.SetMinSize(fyne.NewSize(200, 200))
+	qrImage.Hide() // Hidden initially
+
+	copyLinkBtn := widget.NewButton("Copy Link", func() {
+		if currentServer != nil {
+			w.Clipboard().SetContent(currentServer.BaseURL())
+			dialog.ShowInformation("Copied", "Link copied to clipboard", w)
+		}
+	})
+	copyLinkBtn.Hide()
+
+	refreshQrBtn := widget.NewButton("Refresh QR", func() {
+		if currentServer != nil {
+			// Re-evaluate IP (port remains same)
+			// Actually the simplest way is to ask the server for its updated base URL
+			// But BaseURL is evaluated once on NewP2PServer. 
+			// We can regenerate BaseURL on the fly.
+			updatedURL := currentServer.RefreshBaseURL()
+			qrBytes, err := qrcode.Encode(updatedURL, qrcode.Medium, 256)
+			if err == nil {
+				qrImage.Resource = fyne.NewStaticResource("qr.png", qrBytes)
+				qrImage.Refresh()
+				urlLabel.SetText("URL: " + updatedURL)
+			}
+		}
+	})
+	refreshQrBtn.Hide()
+
+	qrContainer := container.NewCenter(qrImage)
+	qrButtons := container.NewHBox(copyLinkBtn, refreshQrBtn)
+	qrArea := container.NewVBox(qrContainer, container.NewCenter(qrButtons))
+
 	// helper to start server with given paths
 	startWithPaths := func(paths []string) {
 		if len(paths) == 0 {
-			dialog.ShowError(fmt.Errorf("no files selected"), w)
+			fyne.Do(func() {
+				dialog.ShowError(fmt.Errorf("no files selected"), w)
+			})
 			return
 		}
-		var total int64
-		for _, p := range paths {
-			info, _ := os.Stat(p)
-			if info == nil || info.IsDir() {
-				continue
+
+		fyne.Do(func() {
+			chooseFolderBtn.Disable()
+			chooseFilesBtn.Disable()
+			stopBtn.Disable()
+			status.SetText("Scanning and analyzing files...")
+			urlLabel.SetText("")
+			sizeLabel.SetText("")
+			qrImage.Hide()
+			copyLinkBtn.Hide()
+			refreshQrBtn.Hide()
+		})
+
+		go func() {
+			var total int64
+			for _, p := range paths {
+				info, err := os.Stat(p)
+				if err != nil || info.IsDir() {
+					continue
+				}
+				total += info.Size()
 			}
-			total += info.Size()
-		}
-		status.SetText("Starting server...")
-		url := handlers.StartFileServer(paths)
-		status.SetText("Server running")
-		urlLabel.SetText("URL: " + url)
-		sizeLabel.SetText(fmt.Sprintf("Total: %.2f MB", float64(total)/(1024*1024)))
-		stopBtn.Enable()
+
+			if currentServer != nil {
+				currentServer.Stop()
+				currentServer = nil
+			}
+
+			server, err := handlers.NewP2PServer(paths, embeddedAssets)
+
+			if err != nil {
+				fyne.Do(func() {
+					status.SetText("Failed to start")
+					chooseFolderBtn.Enable()
+					chooseFilesBtn.Enable()
+				})
+				return
+			}
+
+			currentServer = server
+			baseURL := server.BaseURL()
+
+			// Generate QR Code
+			qrBytes, err := qrcode.Encode(baseURL, qrcode.Medium, 256)
+			if err == nil {
+				res := fyne.NewStaticResource("qr.png", qrBytes)
+				fyne.Do(func() {
+					qrImage.Resource = res
+					qrImage.Refresh()
+					qrImage.Show()
+					copyLinkBtn.Show()
+					refreshQrBtn.Show()
+				})
+			}
+
+			fyne.Do(func() {
+				status.SetText("Server running")
+				urlLabel.SetText("URL: " + baseURL)
+				sizeLabel.SetText(fmt.Sprintf("Total: %.2f MB", float64(total)/(1024*1024)))
+				
+				chooseFolderBtn.Enable()
+				chooseFilesBtn.Enable()
+				stopBtn.Enable()
+			})
+		}()
 	}
 
-	// Choose folder and walk recursively to collect files (includes Movies folder)
 	chooseFolderBtn.OnTapped = func() {
 		dialog.NewFolderOpen(func(uri fyne.ListableURI, err error) {
 			if err != nil || uri == nil {
 				return
 			}
-			root := uri.Path()
-			var paths []string
-			_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-				if walkErr != nil {
-					// ignore individual errors while walking
+			
+			status.SetText("Collecting folder contents...")
+			chooseFolderBtn.Disable()
+			chooseFilesBtn.Disable()
+
+			go func() {
+				root := uri.Path()
+				var paths []string
+				_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+					if walkErr == nil && !d.IsDir() {
+						paths = append(paths, path)
+					}
 					return nil
-				}
-				if !d.IsDir() {
-					paths = append(paths, path)
-				}
-				return nil
-			})
-			startWithPaths(paths)
+				})
+				startWithPaths(paths)
+			}()
 		}, w).Show()
 	}
 
-	// Choose a single file (use repeatedly if you want multiple files)
 	chooseFilesBtn.OnTapped = func() {
 		dialog.NewFileOpen(func(rc fyne.URIReadCloser, err error) {
 			if err != nil || rc == nil {
@@ -93,18 +187,26 @@ func main() {
 	}
 
 	stopBtn.OnTapped = func() {
-		handlers.StopServer()
+		if currentServer != nil {
+			currentServer.Stop()
+			currentServer = nil
+		}
 		stopBtn.Disable()
 		status.SetText("Server stopped")
 		urlLabel.SetText("")
 		sizeLabel.SetText("")
+		qrImage.Hide()
+		copyLinkBtn.Hide()
+		refreshQrBtn.Hide()
 	}
 
 	w.SetContent(container.NewVBox(
-		widget.NewLabel("P2P File Transfer"),
+		widget.NewLabel("P2P File Transfer (Optimized)"),
 		status, urlLabel, sizeLabel,
 		chooseFolderBtn, chooseFilesBtn, stopBtn,
+		widget.NewSeparator(),
+		qrArea,
 	))
-	w.Resize(fyne.NewSize(520, 380))
+	w.Resize(fyne.NewSize(520, 580))
 	w.ShowAndRun()
 }

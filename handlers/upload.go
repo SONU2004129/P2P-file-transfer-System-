@@ -20,8 +20,9 @@ func RegisterUploadHandler(mux *http.ServeMux) {
 			return
 		}
 
-		// parse multipart form with a reasonable memory limit for non-file parts
-		const maxMem = 200 << 20 // 200 MB
+		// parse multipart form with a small memory limit (32 MB) to save RAM
+		// Go automatically writes excess data to temporary files on disk
+		const maxMem = 32 << 20 // 32 MB
 		if err := r.ParseMultipartForm(maxMem); err != nil {
 			http.Error(w, "failed to parse multipart form: "+err.Error(), http.StatusBadRequest)
 			return
@@ -46,40 +47,50 @@ func RegisterUploadHandler(mux *http.ServeMux) {
 
 		saved := []string{}
 		for _, fh := range files {
+			logPrefix := fmt.Sprintf("[upload from %s]", r.RemoteAddr)
+			fmt.Printf("%s Starting upload for: %s (%d bytes)\n", logPrefix, fh.Filename, fh.Size)
+
 			src, err := fh.Open()
 			if err != nil {
-				fmt.Printf("[upload] open error: %v\n", err)
-				continue
+				fmt.Printf("%s open error: %v\n", logPrefix, err)
+				http.Error(w, "Failed to open file: "+err.Error(), http.StatusInternalServerError)
+				return
 			}
-			// create tmp file then rename
+			
 			tmpPath := filepath.Join("uploads", fh.Filename+".tmp")
 			out, err := os.Create(tmpPath)
 			if err != nil {
 				src.Close()
-				fmt.Printf("[upload] create tmp error: %v\n", err)
-				continue
+				fmt.Printf("%s create tmp error: %v\n", logPrefix, err)
+				http.Error(w, "Failed to create temp file: "+err.Error(), http.StatusInternalServerError)
+				return
 			}
-			// stream copy
+			
 			written, err := io.Copy(out, src)
 			out.Close()
 			src.Close()
+			
 			if err != nil {
-				fmt.Printf("[upload] copy error: %v\n", err)
+				fmt.Printf("%s copy error: %v\n", logPrefix, err)
 				_ = os.Remove(tmpPath)
-				continue
+				http.Error(w, "Failed to copy file data: "+err.Error(), http.StatusInternalServerError)
+				return
 			}
+			
 			finalPath := filepath.Join("uploads", fh.Filename)
 			if err := os.Rename(tmpPath, finalPath); err != nil {
-				fmt.Printf("[upload] rename error: %v\n", err)
+				fmt.Printf("%s rename error: %v\n", logPrefix, err)
 				_ = os.Remove(tmpPath)
-				continue
+				http.Error(w, "Failed to save final file: "+err.Error(), http.StatusInternalServerError)
+				return
 			}
-			fmt.Printf("[upload] saved %s (%d bytes)\n", finalPath, written)
+			
+			fmt.Printf("%s Successfully saved %s (%d bytes)\n", logPrefix, finalPath, written)
 			saved = append(saved, fh.Filename)
 		}
 
 		resp := map[string]interface{}{
-			"ok":    len(saved) > 0,
+			"ok":    true,
 			"files": saved,
 		}
 		w.Header().Set("Content-Type", "application/json")

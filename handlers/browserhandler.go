@@ -11,32 +11,43 @@ type BrowserHandler struct {
 	filePath string
 	fileName string
 	fileSize int64
+	tmpl     *template.Template
 }
 
-func NewBrowserHandler(filePath, fileName string, fileSize int64) *BrowserHandler {
+func NewBrowserHandler(filePath, fileName string, fileSize int64, tmpl *template.Template) *BrowserHandler {
 	return &BrowserHandler{
 		filePath: filePath,
 		fileName: fileName,
 		fileSize: fileSize,
+		tmpl:     tmpl,
 	}
 }
 
 func (bh *BrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" {
-		bh.serveHTML(w, r)
-		return
+		// Wait, this routing logic might be wrong depending on how it's mounted.
+		// In fileserver.go, we mount it at `/{escaped_name}`. So r.URL.Path won't be "/" here!
+		// However, the original code had: `if r.URL.Path == "/"`
+		// Actually, in standard mux, if you mount at `/file`, r.URL.Path is `/file`.
+		// If you mount at `/download/file`, it's `/download/file`.
+		// Let's distinguish download by checking a query param or the path prefix.
+		// A cleaner approach: If path starts with /download, serve file. Else serve HTML.
 	}
-
-	bh.serveFileDownload(w, r)
-}.
+	
+	// Original logic:
+	// if r.URL.Path == "/" { bh.serveHTML(w, r); return }
+	// bh.serveFileDownload(w, r)
+	
+	// Let's fix this properly. If they hit `/file`, show HTML. If `/download/file`, download it.
+	// But `BrowserHandler` is mounted on both. So we check prefix.
+	if len(r.URL.Path) >= 9 && r.URL.Path[:9] == "/download" {
+		bh.serveFileDownload(w, r)
+	} else {
+		bh.serveHTML(w, r)
+	}
+}
 
 func (bh *BrowserHandler) serveHTML(w http.ResponseWriter, r *http.Request) {
-	tmpl, err := template.ParseFiles("templates/browser.html")
-	if err != nil {
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-
 	data := struct {
 		FileName string
 		FileSize float64
@@ -48,7 +59,8 @@ func (bh *BrowserHandler) serveHTML(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.Execute(w, data); err != nil {
+	// Use the pre-compiled template "browser.html"
+	if err := bh.tmpl.ExecuteTemplate(w, "browser.html", data); err != nil {
 		fmt.Printf("Template execution error: %v\n", err)
 	}
 }

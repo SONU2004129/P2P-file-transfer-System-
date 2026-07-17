@@ -68,19 +68,16 @@
         <div class="container">
             <h1>Send / Download Files</h1>
             <p>
-                Choose or drag a file to send to this laptop, or open the links
-                below to download.
+                Press the button below to select files from your device and send them to the laptop.
             </p>
 
-            <div class="upload-area" id="dropArea">
-                <p>Click to select or drag & drop</p>
-                <input type="file" id="fileInput" style="display: none" />
-            </div>
-
-            <div id="selectedFiles" class="file-list"></div>
-            <button id="sendBtn" disabled style="margin-top: 12px">
+            <label class="upload-area big-download" for="fileInput" id="sendBtn" style="cursor: pointer; display: inline-block; text-align: center; margin-bottom: 20px;">
                 Send to Laptop
-            </button>
+            </label>
+            <input type="file" id="fileInput" multiple style="display: none" />
+
+            <div id="statusMessage" style="margin-top: 10px; display: none; padding: 10px; border-radius: 8px;"></div>
+            <div id="selectedFiles" class="file-list"></div>
 
             <h2 style="margin-top: 22px">Files on Laptop</h2>
             <div id="laptopFiles">
@@ -112,110 +109,120 @@
         </div>
 
         <script>
-            /* keep your existing JS logic (upload + progress) untouched — copy from original template */
-            const dropArea = document.getElementById("dropArea");
+            console.log("[DEBUG] webpage.js loaded");
             const fileInput = document.getElementById("fileInput");
             const selectedFiles = document.getElementById("selectedFiles");
             const sendBtn = document.getElementById("sendBtn");
-            let filesToSend = [];
+            const statusMsg = document.getElementById("statusMessage");
 
-            dropArea.addEventListener("click", () => fileInput.click());
-            fileInput.addEventListener("change", handleFiles);
-
-            ["dragenter", "dragover"].forEach((e) =>
-                dropArea.addEventListener(
-                    e,
-                    () => dropArea.classList.add("dragover"),
-                    false
-                )
-            );
-            ["dragleave", "drop"].forEach((e) =>
-                dropArea.addEventListener(
-                    e,
-                    () => dropArea.classList.remove("dragover"),
-                    false
-                )
-            );
-            dropArea.addEventListener("drop", (e) => {
-                e.preventDefault();
-                handleFiles(e.dataTransfer);
+            // Debug 1: Button Click Event (handled implicitly by <label> natively, but we can log it)
+            sendBtn.addEventListener("click", () => {
+                console.log("[DEBUG] 1. 'Send to Laptop' label clicked");
             });
 
-            function handleFiles(source) {
-                const newFiles = source.files || source;
-                for (let file of newFiles) {
-                    if (
-                        !filesToSend.find(
-                            (f) => f.name === file.name && f.size === file.size
-                        )
-                    ) {
-                        filesToSend.push(file);
-                        addFileToUI(file);
+            // Debug 2: File selection event
+            fileInput.addEventListener("change", async (e) => {
+                console.log("[DEBUG] 2. File selection event triggered. Target files:", e.target.files);
+                const newFiles = e.target.files;
+                if (!newFiles || newFiles.length === 0) {
+                    console.log("[DEBUG] No files selected, aborting.");
+                    return;
+                }
+
+                sendBtn.style.pointerEvents = "none";
+                sendBtn.innerText = "Uploading...";
+                statusMsg.style.display = "none";
+                selectedFiles.innerHTML = "";
+                
+                let successCount = 0;
+                let failCount = 0;
+
+                for (let i = 0; i < newFiles.length; i++) {
+                    const file = newFiles[i];
+                    console.log("[DEBUG] 3. Upload starting for file:", file.name, file.size);
+                    
+                    const form = new FormData();
+                    form.append("files", file);
+                    const progId = `prog_${file.name.replace(/\W/g, '')}_${file.size}`;
+                    
+                    addFileToUI(file, progId);
+
+                    try {
+                        await new Promise((resolve, reject) => {
+                            const xhr = new XMLHttpRequest();
+                            xhr.open("POST", "/upload", true);
+                            
+                            xhr.upload.onprogress = (ev) => {
+                                if (ev.lengthComputable) {
+                                    const percent = (ev.loaded / ev.total) * 100;
+                                    const el = document.getElementById(progId);
+                                    if (el) el.style.width = percent + "%";
+                                }
+                            };
+                            
+                            xhr.onload = () => {
+                                const el = document.getElementById(progId);
+                                if (xhr.status === 200) {
+                                    console.log("[DEBUG] 5. Upload completion: SUCCESS for", file.name);
+                                    if (el) el.style.width = "100%";
+                                    successCount++;
+                                    resolve();
+                                } else {
+                                    console.log("[DEBUG] 6. Upload failure: SERVER ERROR for", file.name, "Status:", xhr.status, xhr.responseText);
+                                    if (el) el.style.backgroundColor = "#ff5252";
+                                    failCount++;
+                                    reject(new Error(xhr.responseText || "Upload failed"));
+                                }
+                            };
+                            
+                            xhr.onerror = () => {
+                                console.log("[DEBUG] 6. Upload failure: NETWORK ERROR for", file.name);
+                                failCount++;
+                                reject(new Error("Network error during upload"));
+                            };
+                            
+                            console.log("[DEBUG] 4. Upload request dispatched for", file.name);
+                            xhr.send(form);
+                        });
+                    } catch (err) {
+                        console.error("[DEBUG] Exception caught uploading", file.name, err);
                     }
                 }
-                updateSendButton();
-            }
+                
+                sendBtn.innerText = "Send to Laptop";
+                sendBtn.style.pointerEvents = "auto";
+                fileInput.value = ""; // reset input so same file can be selected again
+                
+                if (failCount > 0) {
+                    showStatus(`Completed with errors. Successfully sent ${successCount}, failed ${failCount}.`, true);
+                } else if (successCount > 0) {
+                    showStatus(`Successfully sent ${successCount} files!`, false);
+                    setTimeout(() => location.reload(), 1500);
+                }
+            });
 
-            function addFileToUI(file) {
+            function addFileToUI(file, progId) {
                 const div = document.createElement("div");
                 div.className = "file-item";
                 div.innerHTML = `
-        <div>
+        <div style="width: 100%">
           <div class="filename"><strong>${file.name}</strong></div>
-          <div class="file-meta">${(file.size / 1024 / 1024).toFixed(
-              2
-          )} MB</div>
-        </div>
-        <div>
-          <button onclick="this.parentElement.parentElement.remove(); removeFile('${
-              file.name
-          }', ${file.size})">Remove</button>
-          <div class="progress" style="margin-top:6px"><div class="progress-fill" id="prog_${
-              file.name
-          }_${file.size}" style="width:0%"></div></div>
+          <div class="file-meta">${(file.size / 1024 / 1024).toFixed(2)} MB</div>
+          <div class="progress" style="margin-top:6px; background: rgba(0,0,0,0.3); border-radius: 4px; overflow: hidden; height: 6px;">
+              <div class="progress-fill" id="${progId}" style="width:0%; background: #4caf50; height: 100%;"></div>
+          </div>
         </div>
       `;
                 selectedFiles.appendChild(div);
             }
 
-            window.removeFile = (name, size) => {
-                filesToSend = filesToSend.filter(
-                    (f) => !(f.name === name && f.size === size)
-                );
-                updateSendButton();
-            };
-
-            function updateSendButton() {
-                sendBtn.disabled = filesToSend.length === 0;
+            function showStatus(msg, isError) {
+                statusMsg.style.display = "block";
+                statusMsg.style.backgroundColor = isError ? "rgba(244, 67, 54, 0.2)" : "rgba(76, 175, 80, 0.2)";
+                statusMsg.style.color = isError ? "#ff5252" : "#81c784";
+                statusMsg.style.border = isError ? "1px solid #ff5252" : "1px solid #81c784";
+                statusMsg.innerText = msg;
             }
-
-            sendBtn.addEventListener("click", async () => {
-                sendBtn.disabled = true;
-                sendBtn.textContent = "Sending...";
-                for (let file of filesToSend) {
-                    const form = new FormData();
-                    form.append("files", file);
-                    const progId = `prog_${file.name}_${file.size}`;
-                    const xhr = new XMLHttpRequest();
-                    xhr.open("POST", "/upload", true);
-                    xhr.upload.onprogress = (e) => {
-                        if (e.lengthComputable) {
-                            const percent = (e.loaded / e.total) * 100;
-                            const el = document.getElementById(progId);
-                            if (el) el.style.width = percent + "%";
-                        }
-                    };
-                    await new Promise((resolve) => {
-                        xhr.onload = () => {
-                            const el = document.getElementById(progId);
-                            if (el) el.style.width = "100%";
-                            resolve();
-                        };
-                        xhr.send(form);
-                    });
-                }
-                setTimeout(() => location.reload(), 800);
-            });
         </script>
     </body>
 </html>
