@@ -89,6 +89,18 @@ func main() {
 		})
 
 		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					fmt.Printf("Panic in startWithPaths: %v\n", r)
+					fyne.Do(func() {
+						dialog.ShowError(fmt.Errorf("Server startup crash: %v", r), w)
+						chooseFolderBtn.Enable()
+						chooseFilesBtn.Enable()
+						status.SetText("Error starting server")
+					})
+				}
+			}()
+			
 			var total int64
 			for _, p := range paths {
 				info, err := os.Stat(p)
@@ -153,14 +165,37 @@ func main() {
 			chooseFilesBtn.Disable()
 
 			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						fmt.Printf("Panic in file scanner: %v\n", r)
+						fyne.Do(func() {
+							dialog.ShowError(fmt.Errorf("Scanner crash: %v", r), w)
+							chooseFolderBtn.Enable()
+							chooseFilesBtn.Enable()
+						})
+					}
+				}()
+				
 				root := uri.Path()
 				var paths []string
-				_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-					if walkErr == nil && !d.IsDir() {
+				fmt.Printf("Starting recursive scan of folder: %s\n", root)
+				
+				err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+					if walkErr != nil {
+						fmt.Printf("Warning: cannot access %s: %v\n", path, walkErr)
+						return nil // skip unreadable files/folders but continue
+					}
+					if !d.IsDir() {
 						paths = append(paths, path)
 					}
 					return nil
 				})
+				
+				if err != nil {
+					fmt.Printf("Error during folder scan: %v\n", err)
+				}
+				
+				fmt.Printf("Folder scan complete. Found %d files.\n", len(paths))
 				startWithPaths(paths)
 			}()
 		}, w).Show()

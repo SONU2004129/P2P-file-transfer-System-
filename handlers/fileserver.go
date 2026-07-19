@@ -7,12 +7,12 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"time"
 )
 
 type fileEntry struct {
+	ID   string
 	Path string
 	Name string
 	Size int64
@@ -37,13 +37,23 @@ func NewP2PServer(paths []string, embeddedAssets fs.FS) (*P2PServer, error) {
 	// 1. Build file entries
 	var entries []fileEntry
 	var fileNames []string
-	for _, p := range paths {
+	for i, p := range paths {
 		fi, err := os.Stat(p)
 		if err != nil || fi.IsDir() {
 			continue
 		}
-		entries = append(entries, fileEntry{Path: p, Name: fi.Name(), Size: fi.Size()})
-		fileNames = append(fileNames, fi.Name())
+		entries = append(entries, fileEntry{
+			ID:   fmt.Sprintf("%d", i),
+			Path: p, 
+			Name: fi.Name(), 
+			Size: fi.Size(),
+		})
+		
+		if len(fileNames) < 5 {
+			fileNames = append(fileNames, fi.Name())
+		} else if len(fileNames) == 5 {
+			fileNames = append(fileNames, fmt.Sprintf("...and %d more", len(paths)-5))
+		}
 	}
 	if len(entries) == 0 {
 		return nil, fmt.Errorf("no valid files to share")
@@ -96,14 +106,6 @@ func NewP2PServer(paths []string, embeddedAssets fs.FS) (*P2PServer, error) {
 	// Upload handler
 	RegisterUploadHandler(mux)
 
-	// Individual file download routes
-	for _, e := range entries {
-		escaped := url.PathEscape(e.Name)
-		bh := NewBrowserHandler(e.Path, e.Name, e.Size, tmpl)
-		mux.Handle("/"+escaped, bh)
-		mux.Handle("/download/"+escaped, bh)
-	}
-
 	s := &P2PServer{
 		listener:     l,
 		discovery:    discovery,
@@ -113,7 +115,9 @@ func NewP2PServer(paths []string, embeddedAssets fs.FS) (*P2PServer, error) {
 		entries:      entries,
 	}
 
-	// Root Handler
+	// Dynamic handlers for downloading and viewing files safely
+	mux.HandleFunc("/download/", s.handleDownload)
+	mux.HandleFunc("/f/", s.handleFileView)
 	mux.HandleFunc("/", s.handleRoot)
 
 	s.server = &http.Server{Handler: mux}
@@ -167,6 +171,7 @@ func (s *P2PServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type tFile struct {
+		ID       string
 		FileName string
 		FileSize int64
 	}
@@ -178,7 +183,7 @@ func (s *P2PServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 
 	files := make([]tFile, 0, len(s.entries))
 	for _, e := range s.entries {
-		files = append(files, tFile{FileName: e.Name, FileSize: e.Size})
+		files = append(files, tFile{ID: e.ID, FileName: e.Name, FileSize: e.Size})
 	}
 
 	data := pageData{
@@ -190,6 +195,57 @@ func (s *P2PServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.templateRoot.ExecuteTemplate(w, "webpage.html", data); err != nil {
 		http.Error(w, "template render error", http.StatusInternalServerError)
+	}
+}
+
+func (s *P2PServer) getFileByID(idStr string) *fileEntry {
+	for _, e := range s.entries {
+		if e.ID == idStr {
+			return &e
+		}
+	}
+	return nil
+}
+
+func (s *P2PServer) handleDownload(w http.ResponseWriter, r *http.Request) {
+	idStr := r.URL.Path[len("/download/"):]
+	e := s.getFileByID(idStr)
+	if e == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", e.Name))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", e.Size))
+	w.Header().Set("Cache-Control", "no-cache")
+
+	http.ServeFile(w, r, e.Path)
+}
+
+func (s *P2PServer) handleFileView(w http.ResponseWriter, r *http.Request) {
+	idStr := r.URL.Path[len("/f/"):]
+	e := s.getFileByID(idStr)
+	if e == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	data := struct {
+		ID       string
+		FileName string
+		FileSize float64
+		Host     string
+	}{
+		ID:       e.ID,
+		FileName: e.Name,
+		FileSize: float64(e.Size) / (1024 * 1024),
+		Host:     r.Host,
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := s.templateRoot.ExecuteTemplate(w, "browser.html", data); err != nil {
+		fmt.Printf("Template execution error: %v\n", err)
 	}
 }
 
