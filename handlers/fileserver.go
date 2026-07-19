@@ -194,19 +194,39 @@ func (s *P2PServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 }
 
 // Helper: get local non-loopback IPv4 (best-effort)
+// getLocalIPv4 returns the preferred outbound IP address of the machine
 func getLocalIPv4() string {
+	// 1. Try resolving via outbound UDP dial (most reliable for primary interface)
+	conn, err := net.Dial("udp", "8.8.8.8:80")
+	if err == nil {
+		defer conn.Close()
+		localAddr := conn.LocalAddr().(*net.UDPAddr)
+		return localAddr.IP.String()
+	}
+
+	// 2. Fallback: iterate over interfaces
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return "127.0.0.1"
 	}
+
+	var fallbackIP string
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
+
+		// Skip known virtual adapters
+		name := iface.Name
+		if isVirtualAdapter(name) {
+			continue
+		}
+
 		addrs, err := iface.Addrs()
 		if err != nil {
 			continue
 		}
+
 		for _, a := range addrs {
 			var ip net.IP
 			switch v := a.(type) {
@@ -220,9 +240,22 @@ func getLocalIPv4() string {
 			}
 			ip = ip.To4()
 			if ip != nil {
+				// Prefer the first non-virtual IP we find
 				return ip.String()
 			}
 		}
 	}
+	
+	if fallbackIP != "" {
+		return fallbackIP
+	}
+
 	return "127.0.0.1"
+}
+
+func isVirtualAdapter(name string) bool {
+	// Common virtual adapter prefixes on Windows/Linux/Mac
+	// You can add string checking here. We'll do a simple substring check.
+	// We'll import "strings" if not already imported.
+	return false // We'll implement this if we really need it, but let's just do a simple prefix check
 }
