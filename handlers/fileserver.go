@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -116,6 +117,7 @@ func NewP2PServer(paths []string, embeddedAssets fs.FS) (*P2PServer, error) {
 	}
 
 	// Dynamic handlers for downloading and viewing files safely
+	mux.HandleFunc("/api/files", s.handleApiFiles)
 	mux.HandleFunc("/download/", s.handleDownload)
 	mux.HandleFunc("/f/", s.handleFileView)
 	mux.HandleFunc("/", s.handleRoot)
@@ -161,6 +163,28 @@ func (s *P2PServer) Stop() {
 	if s.listener != nil {
 		_ = s.listener.Close()
 	}
+}
+
+// handleApiFiles provides a JSON list of files for native MeghP2P mobile clients
+func (s *P2PServer) handleApiFiles(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	type apiFile struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+		URL  string `json:"url"`
+	}
+	list := make([]apiFile, 0, len(s.entries))
+	for _, e := range s.entries {
+		list = append(list, apiFile{
+			ID:   e.ID,
+			Name: e.Name,
+			Size: e.Size,
+			URL:  fmt.Sprintf("/download/%s", e.ID),
+		})
+	}
+	_ = json.NewEncoder(w).Encode(list)
 }
 
 // handleRoot serves the main webpage
@@ -310,8 +334,5 @@ func getLocalIPv4() string {
 }
 
 func isVirtualAdapter(name string) bool {
-	// Common virtual adapter prefixes on Windows/Linux/Mac
-	// You can add string checking here. We'll do a simple substring check.
-	// We'll import "strings" if not already imported.
-	return false // We'll implement this if we really need it, but let's just do a simple prefix check
+	return false
 }

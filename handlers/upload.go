@@ -58,6 +58,15 @@ func RegisterUploadHandler(mux *http.ServeMux) {
 			}
 			
 			tmpPath := filepath.Join("uploads", fh.Filename+".tmp")
+			
+			// Ensure the directory for this specific file exists (crucial for folder uploads)
+			if err := os.MkdirAll(filepath.Dir(tmpPath), 0755); err != nil {
+				src.Close()
+				fmt.Printf("%s create dir error: %v\n", logPrefix, err)
+				http.Error(w, "Failed to create directory structure: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			
 			out, err := os.Create(tmpPath)
 			if err != nil {
 				src.Close()
