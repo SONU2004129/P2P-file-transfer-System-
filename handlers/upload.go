@@ -4,98 +4,142 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
+	"sync"
 )
 
+var uploadBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 256*1024) // 256 KB streaming buffer
+		return &buf
+	},
+}
+
+func extractSafeUploadPath(part *multipart.Part) string {
+	rawName := ""
+	if cd := part.Header.Get("Content-Disposition"); cd != "" {
+		if _, params, err := mime.ParseMediaType(cd); err == nil {
+			rawName = params["filename"]
+		}
+	}
+	if rawName == "" {
+		rawName = part.FileName()
+	}
+	if rawName == "" {
+		return ""
+	}
+
+	normalized := strings.ReplaceAll(rawName, "\\", "/")
+	cleaned := path.Clean("/" + normalized)
+	cleaned = strings.TrimPrefix(cleaned, "/")
+	if cleaned == "" || cleaned == "." {
+		return ""
+	}
+	return filepath.FromSlash(cleaned)
+}
+
 // RegisterUploadHandler adds a /upload POST endpoint to the provided mux.
-// It saves incoming multipart files (field name "files") to the "uploads/" directory.
-// Returns nil on success (registration always succeeds); errors during upload are returned to client.
+// It streams incoming multipart files (field name "files") directly to the "uploads/" directory.
 func RegisterUploadHandler(mux *http.ServeMux) {
 	mux.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
-		// only accept POST
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 
-		// parse multipart form with a small memory limit (32 MB) to save RAM
-		// Go automatically writes excess data to temporary files on disk
-		const maxMem = 32 << 20 // 32 MB
-		if err := r.ParseMultipartForm(maxMem); err != nil {
-			http.Error(w, "failed to parse multipart form: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		form := r.MultipartForm
-		if form == nil || form.File == nil {
-			http.Error(w, "no multipart form data", http.StatusBadRequest)
-			return
-		}
-		files := form.File["files"]
-		if len(files) == 0 {
-			http.Error(w, "no files uploaded in 'files' field", http.StatusBadRequest)
+		reader, err := r.MultipartReader()
+		if err != nil {
+			http.Error(w, "failed to read multipart stream: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 
-		// ensure uploads directory exists
-		if err := os.MkdirAll("uploads", 0755); err != nil {
-			// non-fatal for registration, but fail uploads
+		const uploadsDir = "uploads"
+		if err := os.MkdirAll(uploadsDir, 0755); err != nil {
 			http.Error(w, "failed to create uploads directory", http.StatusInternalServerError)
 			return
 		}
 
-		saved := []string{}
-		for _, fh := range files {
-			logPrefix := fmt.Sprintf("[upload from %s]", r.RemoteAddr)
-			fmt.Printf("%s Starting upload for: %s (%d bytes)\n", logPrefix, fh.Filename, fh.Size)
+		bufPtr := uploadBufPool.Get().(*[]byte)
+		defer uploadBufPool.Put(bufPtr)
+		buf := *bufPtr
 
-			src, err := fh.Open()
+		saved := []string{}
+		logPrefix := fmt.Sprintf("[upload from %s]", r.RemoteAddr)
+
+		for {
+			part, err := reader.NextPart()
+			if err == io.EOF {
+				break
+			}
 			if err != nil {
-				fmt.Printf("%s open error: %v\n", logPrefix, err)
-				http.Error(w, "Failed to open file: "+err.Error(), http.StatusInternalServerError)
+				http.Error(w, "failed to read upload part: "+err.Error(), http.StatusBadRequest)
 				return
 			}
-			
-			tmpPath := filepath.Join("uploads", fh.Filename+".tmp")
-			
-			// Ensure the directory for this specific file exists (crucial for folder uploads)
+
+			if part.FormName() != "files" {
+				_ = part.Close()
+				continue
+			}
+
+			relPath := extractSafeUploadPath(part)
+			if relPath == "" {
+				_ = part.Close()
+				continue
+			}
+
+			finalPath := filepath.Join(uploadsDir, relPath)
+			tmpPath := finalPath + ".tmp"
+
 			if err := os.MkdirAll(filepath.Dir(tmpPath), 0755); err != nil {
-				src.Close()
+				_ = part.Close()
 				fmt.Printf("%s create dir error: %v\n", logPrefix, err)
 				http.Error(w, "Failed to create directory structure: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			
+
 			out, err := os.Create(tmpPath)
 			if err != nil {
-				src.Close()
+				_ = part.Close()
 				fmt.Printf("%s create tmp error: %v\n", logPrefix, err)
 				http.Error(w, "Failed to create temp file: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			
-			written, err := io.Copy(out, src)
-			out.Close()
-			src.Close()
-			
-			if err != nil {
-				fmt.Printf("%s copy error: %v\n", logPrefix, err)
+
+			written, copyErr := io.CopyBuffer(out, part, buf)
+			closeErr := out.Close()
+			_ = part.Close()
+
+			if copyErr != nil || closeErr != nil {
 				_ = os.Remove(tmpPath)
-				http.Error(w, "Failed to copy file data: "+err.Error(), http.StatusInternalServerError)
+				errToReport := copyErr
+				if errToReport == nil {
+					errToReport = closeErr
+				}
+				fmt.Printf("%s copy error: %v\n", logPrefix, errToReport)
+				http.Error(w, "Failed to save file data: "+errToReport.Error(), http.StatusInternalServerError)
 				return
 			}
-			
-			finalPath := filepath.Join("uploads", fh.Filename)
+
 			if err := os.Rename(tmpPath, finalPath); err != nil {
-				fmt.Printf("%s rename error: %v\n", logPrefix, err)
 				_ = os.Remove(tmpPath)
+				fmt.Printf("%s rename error: %v\n", logPrefix, err)
 				http.Error(w, "Failed to save final file: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			
-			fmt.Printf("%s Successfully saved %s (%d bytes)\n", logPrefix, finalPath, written)
-			saved = append(saved, fh.Filename)
+
+			fmt.Printf("%s Saved %s (%d bytes)\n", logPrefix, finalPath, written)
+			saved = append(saved, relPath)
+		}
+
+		if len(saved) == 0 {
+			http.Error(w, "no files uploaded in 'files' field", http.StatusBadRequest)
+			return
 		}
 
 		resp := map[string]interface{}{

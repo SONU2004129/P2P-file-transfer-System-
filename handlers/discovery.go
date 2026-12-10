@@ -37,21 +37,28 @@ func NewDiscoveryService() *DiscoveryService {
 
 // GetPeers returns a list of active peers (seen in the last 15 seconds)
 func (ds *DiscoveryService) GetPeers() []Peer {
-	ds.mu.RLock()
-	defer ds.mu.RUnlock()
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
 
-	var activePeers []Peer
 	now := time.Now()
-	for _, p := range ds.peers {
+	activePeers := make([]Peer, 0, len(ds.peers))
+	for ip, p := range ds.peers {
 		if now.Sub(p.LastSeen) < 15*time.Second {
 			activePeers = append(activePeers, *p)
+		} else {
+			delete(ds.peers, ip)
 		}
 	}
 	return activePeers
 }
 
-// StartBroadcasting sends announcements periodically
+// StartBroadcasting sends announcements immediately and then periodically
 func (ds *DiscoveryService) StartBroadcasting(ctx context.Context, ip string, port int, fileNames []string) {
+	payload, err := json.Marshal(PeerAnnouncement{IP: ip, Port: port, Files: fileNames})
+	if err != nil {
+		return
+	}
+
 	go func() {
 		udpAddr, err := net.ResolveUDPAddr("udp4", discoveryAddr)
 		if err != nil {
@@ -66,6 +73,9 @@ func (ds *DiscoveryService) StartBroadcasting(ctx context.Context, ip string, po
 		}
 		defer conn.Close()
 
+		// Send immediately so peers discover this device without waiting 5s
+		_, _ = conn.Write(payload)
+
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 
@@ -74,9 +84,7 @@ func (ds *DiscoveryService) StartBroadcasting(ctx context.Context, ip string, po
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				ann := PeerAnnouncement{IP: ip, Port: port, Files: fileNames}
-				b, _ := json.Marshal(ann)
-				conn.Write(b)
+				_, _ = conn.Write(payload)
 			}
 		}
 	}()
@@ -97,7 +105,6 @@ func (ds *DiscoveryService) StartListening(ctx context.Context, localIP string) 
 		}
 		defer conn.Close()
 
-		// Start a goroutine to cleanly close connection when ctx is done
 		go func() {
 			<-ctx.Done()
 			conn.Close()
@@ -108,7 +115,7 @@ func (ds *DiscoveryService) StartListening(ctx context.Context, localIP string) 
 			n, _, err := conn.ReadFromUDP(buf)
 			if err != nil {
 				if ctx.Err() != nil {
-					return // context canceled
+					return
 				}
 				continue
 			}
@@ -118,8 +125,7 @@ func (ds *DiscoveryService) StartListening(ctx context.Context, localIP string) 
 				continue
 			}
 
-			// Ignore self
-			if ann.IP == localIP {
+			if ann.IP == localIP || ann.IP == "" {
 				continue
 			}
 

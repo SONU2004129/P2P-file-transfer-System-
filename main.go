@@ -36,7 +36,7 @@ func main() {
 	qrImage := canvas.NewImageFromResource(nil)
 	qrImage.FillMode = canvas.ImageFillContain
 	qrImage.SetMinSize(fyne.NewSize(200, 200))
-	qrImage.Hide() // Hidden initially
+	qrImage.Hide()
 
 	copyLinkBtn := widget.NewButton("Copy Link", func() {
 		if currentServer != nil {
@@ -48,10 +48,6 @@ func main() {
 
 	refreshQrBtn := widget.NewButton("Refresh QR", func() {
 		if currentServer != nil {
-			// Re-evaluate IP (port remains same)
-			// Actually the simplest way is to ask the server for its updated base URL
-			// But BaseURL is evaluated once on NewP2PServer. 
-			// We can regenerate BaseURL on the fly.
 			updatedURL := currentServer.RefreshBaseURL()
 			qrBytes, err := qrcode.Encode(updatedURL, qrcode.Medium, 256)
 			if err == nil {
@@ -67,11 +63,14 @@ func main() {
 	qrButtons := container.NewHBox(copyLinkBtn, refreshQrBtn)
 	qrArea := container.NewVBox(qrContainer, container.NewCenter(qrButtons))
 
-	// helper to start server with given paths
-	startWithPaths := func(paths []string) {
-		if len(paths) == 0 {
+	// helper to start server with pre-scanned files (eliminates duplicate os.Stat calls)
+	startWithFiles := func(files []handlers.FileInput) {
+		if len(files) == 0 {
 			fyne.Do(func() {
 				dialog.ShowError(fmt.Errorf("no files selected"), w)
+				chooseFolderBtn.Enable()
+				chooseFilesBtn.Enable()
+				status.SetText("Select files to share")
 			})
 			return
 		}
@@ -80,7 +79,7 @@ func main() {
 			chooseFolderBtn.Disable()
 			chooseFilesBtn.Disable()
 			stopBtn.Disable()
-			status.SetText("Scanning and analyzing files...")
+			status.SetText("Starting server...")
 			urlLabel.SetText("")
 			sizeLabel.SetText("")
 			qrImage.Hide()
@@ -91,7 +90,7 @@ func main() {
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
-					fmt.Printf("Panic in startWithPaths: %v\n", r)
+					fmt.Printf("Panic in startWithFiles: %v\n", r)
 					fyne.Do(func() {
 						dialog.ShowError(fmt.Errorf("Server startup crash: %v", r), w)
 						chooseFolderBtn.Enable()
@@ -100,26 +99,16 @@ func main() {
 					})
 				}
 			}()
-			
-			var total int64
-			for _, p := range paths {
-				info, err := os.Stat(p)
-				if err != nil || info.IsDir() {
-					continue
-				}
-				total += info.Size()
-			}
 
 			if currentServer != nil {
 				currentServer.Stop()
 				currentServer = nil
 			}
 
-			server, err := handlers.NewP2PServer(paths, embeddedAssets)
-
+			server, err := handlers.NewP2PServerFromFiles(files, embeddedAssets)
 			if err != nil {
 				fyne.Do(func() {
-					status.SetText("Failed to start")
+					status.SetText("Failed to start: " + err.Error())
 					chooseFolderBtn.Enable()
 					chooseFilesBtn.Enable()
 				})
@@ -128,8 +117,8 @@ func main() {
 
 			currentServer = server
 			baseURL := server.BaseURL()
+			total := server.TotalSize()
 
-			// Generate QR Code
 			qrBytes, err := qrcode.Encode(baseURL, qrcode.Medium, 256)
 			if err == nil {
 				res := fyne.NewStaticResource("qr.png", qrBytes)
@@ -145,8 +134,8 @@ func main() {
 			fyne.Do(func() {
 				status.SetText("Server running")
 				urlLabel.SetText("URL: " + baseURL)
-				sizeLabel.SetText(fmt.Sprintf("Total: %.2f MB", float64(total)/(1024*1024)))
-				
+				sizeLabel.SetText(fmt.Sprintf("Total: %.2f MB (%d files)", float64(total)/(1024*1024), len(files)))
+
 				chooseFolderBtn.Enable()
 				chooseFilesBtn.Enable()
 				stopBtn.Enable()
@@ -159,8 +148,8 @@ func main() {
 			if err != nil || uri == nil {
 				return
 			}
-			
-			status.SetText("Collecting folder contents...")
+
+			status.SetText("Scanning folder...")
 			chooseFolderBtn.Disable()
 			chooseFilesBtn.Disable()
 
@@ -175,28 +164,34 @@ func main() {
 						})
 					}
 				}()
-				
+
 				root := uri.Path()
-				var paths []string
-				fmt.Printf("Starting recursive scan of folder: %s\n", root)
-				
+				var files []handlers.FileInput
+
 				err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 					if walkErr != nil {
-						fmt.Printf("Warning: cannot access %s: %v\n", path, walkErr)
-						return nil // skip unreadable files/folders but continue
+						return nil // skip unreadable files/folders
 					}
-					if !d.IsDir() {
-						paths = append(paths, path)
+					if d.IsDir() {
+						return nil
 					}
+					info, infoErr := d.Info()
+					if infoErr != nil {
+						return nil
+					}
+					files = append(files, handlers.FileInput{
+						Path: path,
+						Name: info.Name(),
+						Size: info.Size(),
+					})
 					return nil
 				})
-				
+
 				if err != nil {
 					fmt.Printf("Error during folder scan: %v\n", err)
 				}
-				
-				fmt.Printf("Folder scan complete. Found %d files.\n", len(paths))
-				startWithPaths(paths)
+
+				startWithFiles(files)
 			}()
 		}, w).Show()
 	}
@@ -217,7 +212,16 @@ func main() {
 				dialog.ShowError(fmt.Errorf("cannot get file path on this platform"), w)
 				return
 			}
-			startWithPaths([]string{path})
+			info, statErr := os.Stat(path)
+			if statErr != nil || info.IsDir() {
+				dialog.ShowError(fmt.Errorf("invalid file selected"), w)
+				return
+			}
+			startWithFiles([]handlers.FileInput{{
+				Path: path,
+				Name: info.Name(),
+				Size: info.Size(),
+			}})
 		}, w).Show()
 	}
 
