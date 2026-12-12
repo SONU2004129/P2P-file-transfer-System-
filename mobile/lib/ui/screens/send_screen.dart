@@ -15,26 +15,17 @@ class SendScreen extends StatefulWidget {
 }
 
 class _SendScreenState extends State<SendScreen> {
-  final DiscoveryService _discoveryService = DiscoveryService();
+  final DiscoveryService _discoveryService = DiscoveryService.instance;
   final TransferService _transferService = TransferService();
-  final LocalServerService _serverService = LocalServerService();
+  final LocalServerService _serverService = LocalServerService.instance;
   
   bool _isUploading = false;
-  bool _isHosting = false;
-  String? _serverUrl;
-  int _fileCount = 0;
 
   @override
   void initState() {
     super.initState();
     _discoveryService.startListening();
-  }
-
-  @override
-  void dispose() {
-    _discoveryService.stop();
-    _serverService.stopServer();
-    super.dispose();
+    _serverService.ensureStarted();
   }
 
   Future<void> _pickAndPushFolder(Peer targetPeer) async {
@@ -87,47 +78,32 @@ class _SendScreenState extends State<SendScreen> {
   Future<void> _startHosting() async {
     FilePickerResult? result = await FilePicker.pickFiles(allowMultiple: true);
     if (result != null && result.files.isNotEmpty) {
-      setState(() => _isHosting = true);
-      String? ip = await _serverService.startServer(result.files);
-      if (ip != null) {
-        setState(() {
-          _serverUrl = 'http://$ip:8080';
-          _fileCount = result.files.length;
-        });
-      } else {
-        setState(() => _isHosting = false);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Failed to start server. Check Wi-Fi or Hotspot connection.'), backgroundColor: Colors.red));
-        }
-      }
-    }
-  }
-
-  Future<void> _shareAppOnly() async {
-    setState(() => _isHosting = true);
-    String? ip = await _serverService.startServer([]); // Starts server with APK and Windows EXE endpoints
-    if (ip != null) {
-      setState(() {
-        _serverUrl = 'http://$ip:8080';
-        _fileCount = 0;
-      });
-    } else {
-      setState(() => _isHosting = false);
-      if (mounted) {
+      String? ip = await _serverService.hostFiles(result.files);
+      if (ip == null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Failed to start server. Check Wi-Fi or Hotspot connection.'), backgroundColor: Colors.red),
+          const SnackBar(
+            content: Text('Failed to start server. Check Wi-Fi or Hotspot connection.'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     }
   }
 
+  Future<void> _shareAppOnly() async {
+    String? ip = await _serverService.hostFiles([]); // Updates hosted list for APK and Windows EXE endpoints
+    if (ip == null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Failed to start server. Check Wi-Fi or Hotspot connection.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
   void _stopHosting() {
-    _serverService.stopServer();
-    setState(() {
-      _isHosting = false;
-      _serverUrl = null;
-      _fileCount = 0;
-    });
+    _serverService.clearHostedFiles();
   }
 
   @override
@@ -153,56 +129,68 @@ class _SendScreenState extends State<SendScreen> {
                 const SizedBox(height: 8),
                 const Text('Share files or send the MeghP2P app installer to phones & laptops.', style: TextStyle(color: Colors.grey)),
                 const SizedBox(height: 16),
-                if (!_isHosting)
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 10,
-                    alignment: WrapAlignment.center,
-                    children: [
-                      ElevatedButton.icon(
-                        onPressed: _startHosting,
-                        icon: const Icon(Icons.folder_shared),
-                        label: const Text('Host Files'),
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.blueAccent),
-                      ),
-                      ElevatedButton.icon(
-                        onPressed: _shareAppOnly,
-                        icon: const Icon(Icons.share),
-                        label: const Text('Share App Installer'),
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.deepPurpleAccent),
-                      ),
-                    ],
-                  )
-                else if (_serverUrl != null)
-                  Column(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        color: Colors.white,
-                        child: QrImageView(data: _serverUrl!, version: QrVersions.auto, size: 150.0),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        _fileCount > 0 
-                            ? 'Hosting $_fileCount files + Installers at $_serverUrl'
-                            : 'Sharing MeghP2P App at $_serverUrl',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 4),
-                      const Text(
-                        'Open in any browser to download for Android (.apk) or Windows (.exe)',
-                        style: TextStyle(color: Colors.grey, fontSize: 12),
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 8),
-                      TextButton.icon(
-                        onPressed: _stopHosting,
-                        icon: const Icon(Icons.stop, color: Colors.redAccent),
-                        label: const Text('Stop Hosting', style: TextStyle(color: Colors.redAccent)),
-                      )
-                    ],
-                  )
+                ListenableBuilder(
+                  listenable: _serverService,
+                  builder: (context, _) {
+                    final isHosting = _serverService.isHosting;
+                    final serverUrl = _serverService.serverUrl;
+                    final fileCount = _serverService.hostedFileCount;
+
+                    if (!isHosting) {
+                      return Wrap(
+                        spacing: 12,
+                        runSpacing: 10,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          ElevatedButton.icon(
+                            onPressed: _startHosting,
+                            icon: const Icon(Icons.folder_shared),
+                            label: const Text('Host Files'),
+                            style: ElevatedButton.styleFrom(backgroundColor: Colors.blueAccent),
+                          ),
+                          ElevatedButton.icon(
+                            onPressed: _shareAppOnly,
+                            icon: const Icon(Icons.share),
+                            label: const Text('Share App Installer'),
+                            style: ElevatedButton.styleFrom(backgroundColor: Colors.deepPurpleAccent),
+                          ),
+                        ],
+                      );
+                    }
+                    if (serverUrl != null) {
+                      return Column(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            color: Colors.white,
+                            child: QrImageView(data: serverUrl, version: QrVersions.auto, size: 150.0),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            fileCount > 0
+                                ? 'Hosting $fileCount files + Installers at $serverUrl'
+                                : 'Sharing MeghP2P App at $serverUrl',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Open in any browser to download for Android (.apk) or Windows (.exe)',
+                            style: TextStyle(color: Colors.grey, fontSize: 12),
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 8),
+                          TextButton.icon(
+                            onPressed: _stopHosting,
+                            icon: const Icon(Icons.stop, color: Colors.redAccent),
+                            label: const Text('Stop Hosting', style: TextStyle(color: Colors.redAccent)),
+                          ),
+                        ],
+                      );
+                    }
+                    return const SizedBox.shrink();
+                  },
+                ),
               ],
             ),
           ),
@@ -223,7 +211,7 @@ class _SendScreenState extends State<SendScreen> {
         Expanded(
           child: StreamBuilder<List<Peer>>(
             stream: _discoveryService.peerStream,
-            initialData: const [],
+            initialData: _discoveryService.currentPeers,
             builder: (context, snapshot) {
               final peers = snapshot.data ?? [];
               if (peers.isEmpty) {

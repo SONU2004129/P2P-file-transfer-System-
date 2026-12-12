@@ -2,16 +2,31 @@ import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:network_info_plus/network_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
-class LocalServerService {
+class LocalServerService extends ChangeNotifier {
+  static final LocalServerService instance = LocalServerService._internal();
+  factory LocalServerService() => instance;
+  LocalServerService._internal();
+
   HttpServer? _server;
   final Map<String, PlatformFile> _hostedFiles = {};
   Future<void> _destLock = Future.value();
   int _tempCounter = 0;
+  String? _currentIp;
+  bool _isHosting = false;
+  Future<String?>? _startInFlight;
+  Timer? _networkMonitorTimer;
   static const MethodChannel _appChannel = MethodChannel('com.example.mobile/app_info');
+
+  String? get currentIp => _currentIp;
+  bool get isRunning => _server != null;
+  bool get isHosting => _isHosting;
+  int get hostedFileCount => _hostedFiles.length;
+  String? get serverUrl => (_server != null && _currentIp != null) ? 'http://$_currentIp:${_server!.port}' : null;
 
   /// Fetches the local path to this app's installed APK on Android.
   static Future<String?> getApkPath() async {
@@ -77,34 +92,94 @@ class LocalServerService {
     return null;
   }
 
-  /// Starts the server and returns the local IP address
-  Future<String?> startServer(List<PlatformFile> files) async {
-    // Register files with unique IDs
-    _hostedFiles.clear();
-    for (int i = 0; i < files.length; i++) {
-      _hostedFiles['file_$i'] = files[i];
-    }
+  void _startNetworkMonitor() {
+    _networkMonitorTimer ??= Timer.periodic(const Duration(seconds: 5), (_) async {
+      if (_server == null) {
+        await ensureStarted();
+      } else {
+        final ip = await getLocalIp();
+        if (ip != null && ip != _currentIp) {
+          _currentIp = ip;
+          notifyListeners();
+        }
+      }
+    });
+  }
 
+  /// Ensures the shared HTTP server is bound once on port 8080 and returns the local IP.
+  /// Safe to call multiple times from any screen or lifecycle callback.
+  Future<String?> ensureStarted() {
+    _startNetworkMonitor();
+    if (_startInFlight != null) {
+      return _startInFlight!;
+    }
+    final future = _doEnsureStarted();
+    _startInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_startInFlight, future)) {
+        _startInFlight = null;
+      }
+    });
+  }
+
+  Future<String?> _doEnsureStarted() async {
     try {
-      // Get device IP (supports both Wi-Fi and Hotspot mode)
-      String? localIp = await getLocalIp();
+      final localIp = await getLocalIp();
+      if (_server != null) {
+        if (localIp != null && localIp != _currentIp) {
+          _currentIp = localIp;
+          notifyListeners();
+        }
+        return _currentIp ?? localIp;
+      }
 
       if (localIp == null) {
         return null;
       }
 
-      // Bind server to port 8080 on all network interfaces
       _server = await HttpServer.bind(InternetAddress.anyIPv4, 8080);
+      _currentIp = localIp;
 
       _server?.listen((HttpRequest request) {
         _handleRequest(request);
       });
 
+      notifyListeners();
       return localIp;
     } catch (e) {
       print('Failed to start local server: $e');
       return null;
     }
+  }
+
+  /// Updates the hosted files list on the shared server (starting it if needed).
+  Future<String?> hostFiles(List<PlatformFile> files) async {
+    final ip = await ensureStarted();
+    if (ip == null) {
+      return null;
+    }
+    _hostedFiles.clear();
+    for (int i = 0; i < files.length; i++) {
+      _hostedFiles['file_$i'] = files[i];
+    }
+    _isHosting = true;
+    notifyListeners();
+    return ip;
+  }
+
+  /// Clears only the hosted files list while keeping the server running for uploads.
+  void clearHostedFiles() {
+    _hostedFiles.clear();
+    _isHosting = false;
+    notifyListeners();
+  }
+
+  /// Starts the server (if not already running) and optionally hosts [files].
+  Future<String?> startServer(List<PlatformFile> files) async {
+    if (files.isNotEmpty) {
+      return hostFiles(files);
+    }
+    return ensureStarted();
   }
 
   void _handleRequest(HttpRequest request) async {
@@ -756,8 +831,13 @@ class LocalServerService {
   }
 
   void stopServer() {
+    _networkMonitorTimer?.cancel();
+    _networkMonitorTimer = null;
     _server?.close(force: true);
     _server = null;
+    _currentIp = null;
+    _isHosting = false;
     _hostedFiles.clear();
+    notifyListeners();
   }
 }

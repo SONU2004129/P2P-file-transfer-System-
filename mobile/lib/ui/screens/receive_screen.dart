@@ -11,31 +11,14 @@ class ReceiveScreen extends StatefulWidget {
 }
 
 class _ReceiveScreenState extends State<ReceiveScreen> {
-  final LocalServerService _serverService = LocalServerService();
-  String? _localIp;
+  final LocalServerService _serverService = LocalServerService.instance;
   bool _isScannerActive = false;
   bool _isProcessingScan = false;
 
   @override
   void initState() {
     super.initState();
-    _startBackgroundReceiver();
-  }
-
-  Future<void> _startBackgroundReceiver() async {
-    // Start server to passively listen for Desktop PUSHes
-    String? ip = await _serverService.startServer([]); // Empty files, just listening
-    if (ip != null && mounted) {
-      setState(() {
-        _localIp = ip;
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _serverService.stopServer();
-    super.dispose();
+    _serverService.ensureStarted();
   }
 
   Future<void> _handleBarcode(BarcodeCapture capture) async {
@@ -200,24 +183,40 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
               style: TextStyle(color: Colors.grey),
             ),
             const SizedBox(height: 8),
-            if (_localIp != null)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  '$_localIp:8080',
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1.2,
-                  ),
-                ),
-              )
-            else
-              const CircularProgressIndicator(),
+            ListenableBuilder(
+              listenable: _serverService,
+              builder: (context, _) {
+                final localIp = _serverService.currentIp;
+                if (localIp != null) {
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '$localIp:8080',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
+                  );
+                }
+                return Column(
+                  children: [
+                    const CircularProgressIndicator(),
+                    const SizedBox(height: 12),
+                    TextButton.icon(
+                      onPressed: () => _serverService.ensureStarted(),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Retry Network'),
+                    ),
+                  ],
+                );
+              },
+            ),
           ],
         ),
       ),
